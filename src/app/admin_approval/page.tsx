@@ -361,11 +361,10 @@ export default function AdminApprovalPage() {
         <aside className={`fixed lg:relative z-50 h-full w-[280px] bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 text-white transition-transform duration-300 flex-shrink-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0 overflow-y-auto overflow-x-hidden shadow-2xl`}>
           
           {/* Logo Section */}
-          <div className="p-6 pb-5 border-b border-white/10 flex-shrink-0">
+          <div className="p-6 pb-5  border-white/10 flex-shrink-0">
             <Link href="/" className="flex items-center gap-3 group">
-              <div className="w-11 h-11 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl flex items-center justify-center shadow-lg shadow-blue-500/30 group-hover:scale-105 transition-transform">
-                <span className="text-white font-black text-xl">O</span>
-              </div>
+            
+              
               <div>
                 <span className="text-xl font-bold tracking-tight text-white block leading-tight">OJTly</span>
                 <span className="text-[10px] text-slate-400 font-medium tracking-wider uppercase">Admin Panel</span>
@@ -378,7 +377,7 @@ export default function AdminApprovalPage() {
             <p className="px-4 py-2 text-[10px] font-bold tracking-widest text-slate-500 uppercase">Main</p>
             
             <Link href="/admin_main" className="flex items-center gap-3 px-4 py-3 text-slate-400 hover:text-white hover:bg-white/5 rounded-xl font-medium transition-all group" onClick={() => setIsSidebarOpen(false)}>
-              <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2-2h-2a2 2 0 01-2-2v-2z"/></svg>
+            <svg className="w-[18px] h-[18px] text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" /></svg>
               <span>Dashboard</span>
             </Link>
 
@@ -413,17 +412,6 @@ export default function AdminApprovalPage() {
 
           {/* User Profile */}
           <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-white/10 bg-slate-900/80 backdrop-blur-sm">
-            <div className="flex items-center gap-3 px-2 mb-3">
-              <div className="w-9 h-9 bg-slate-700 rounded-xl flex items-center justify-center shrink-0">
-                <svg className="w-5 h-5 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                </svg>
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-white truncate">Admin User</p>
-                <p className="text-[11px] text-slate-500 truncate">admin@ojtly.com</p>
-              </div>
-            </div>
             <button onClick={() => router.push('/')} className="flex items-center justify-center gap-2 w-full px-4 py-3 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-xl font-medium transition-all text-sm">
               <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
               Log out
@@ -435,31 +423,30 @@ export default function AdminApprovalPage() {
         <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white/50">
           
           {/* HEADER */}
-          <header className="flex-shrink-0 bg-white/80 backdrop-blur-xl border-b border-slate-200/60 h-16 sm:h-18 w-full shadow-sm z-20">
-          
-            <div className="px-5 sm:px-6 lg:px-8 h-full flex items-center justify-between max-w-full">
-              
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <button onClick={() => setIsSidebarOpen(true)} className="lg:hidden p-2.5 hover:bg-slate-100 rounded-xl -ml-1 active:scale-95 transition-transform">
-                  <svg className="w-6 h-6 text-slate-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16"/></svg>
-                </button>
-                
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-11 sm:w-11 sm:h-11 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-xl flex items-center justify-center shadow-md shrink-0">
-                    <svg className="w-5 h-5 sm:w-6 sm:h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>
-                  </div>
-                  <div className="min-w-0">
-                    <h1 className="text-base sm:text-lg lg:text-xl font-bold text-slate-800 truncate">Company Approvals</h1>
-                    <p className="text-xs sm:text-sm text-slate-400 hidden sm:block truncate">Verify and manage registrations</p>
-                  </div>
-                </div>
-              </div>
+    <header className="flex-shrink-0 bg-white/80 backdrop-blur-xl border-b border-slate-200/60 h-16 sm:h-18 w-full shadow-sm z-20">
+  <div className="px-5 sm:px-6 lg:px-8 h-full flex items-center justify-between max-w-full">
+    
+    {/* LEFT: hamburger (mobile only) + page title */}
+    <div className="flex items-center gap-3">
+      <button
+        onClick={() => setIsSidebarOpen(true)}
+        className="lg:hidden p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors"
+        aria-label="Open menu"
+      >
+        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+      <h1 className="text-lg font-bold text-slate-800">Approvals</h1>
+    </div>
 
-              <div className="shrink-0 ml-2 flex items-center">
-              <AdminNotificationBell />
-            </div>
-            </div>
-          </header>
+    {/* RIGHT: notification bell */}
+    <div className="shrink-0 flex items-center">
+      <AdminNotificationBell />
+    </div>
+
+  </div>
+</header>
 
           {/* SCROLLABLE CONTENT */}
           <div className="flex-1 overflow-y-auto overflow-x-hidden">

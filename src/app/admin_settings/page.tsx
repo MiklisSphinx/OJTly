@@ -253,9 +253,6 @@ export default function AdminSettingsPage() {
       <aside className={`fixed top-0 left-0 z-50 h-full w-[280px] bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 text-white transition-transform duration-300 ease-out ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`}>
         <div className="p-5 pb-4">
           <Link href="/" className="flex items-center gap-3" onClick={() => setIsSidebarOpen(false)}>
-            <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl flex items-center justify-center shadow-lg shadow-blue-500/25">
-              <span className="text-white font-black text-lg">O</span>
-            </div>
             <div>
               <span className="text-xl font-bold tracking-tight text-white">OJTly</span>
               <p className="text-[10px] text-slate-400 font-medium tracking-wider uppercase">Admin Panel</p>
@@ -287,13 +284,7 @@ export default function AdminSettingsPage() {
           </Link>
         </nav>
         <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-white/5">
-          <div className="flex items-center gap-3 px-3 py-2 mb-2">
-            <div className="w-9 h-9 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl flex items-center justify-center text-white font-bold text-sm shadow-lg shadow-blue-500/20">A</div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold text-white truncate">{profile?.fullName || 'Admin User'}</p>
-              <p className="text-[11px] text-slate-500 truncate">{profile?.email || 'admin@ojtly.com'}</p>
-            </div>
-          </div>
+       
           <button onClick={handleLogout} className="flex items-center gap-3 px-4 py-2.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-xl font-medium transition-colors w-full text-sm">
             <svg className="w-[18px] h-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
             Log out
