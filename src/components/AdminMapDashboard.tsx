@@ -1,13 +1,26 @@
 'use client';
 
 // =============================================================
-// AdminMapDashboard.tsx (v5)
-// Now matches the student map's EXACT pattern:
-//   - Dynamic import of BOTH leaflet JS + CSS
-//   - L stored in STATE (not ref)
-//   - Map init effect depends on [L]
-//   - Esri tiles (same as student map)
-//   - typeof window check
+// AdminMapDashboard.tsx (v7 — gray map fix)
+//
+// ROOT CAUSE of the gray map:
+//   The component returns a loading spinner while Supabase data is
+//   being fetched, so the map <div> does NOT exist yet when Leaflet
+//   finishes loading. The old init effect only depended on [L], so
+//   it ran once (container still null → bailed out) and never ran
+//   again after the container finally appeared. Result: an empty
+//   gray box with no tiles, no zoom buttons, nothing.
+//
+// FIX:
+//   1. The container is tracked with a callback ref (useState), so
+//      the init effect re-runs the moment the <div> is mounted.
+//   2. A `mapReady` flag tells the marker / fly-to effects when the
+//      map actually exists (and re-draws markers if the map is
+//      re-created after a Refresh).
+//   3. Leaflet CSS + JS are loaded once through a shared promise, and
+//      we wait for BOTH before creating the map.
+//   4. ResizeObserver keeps tiles in sync with the container size.
+//   5. Falls back to OpenStreetMap tiles if the Esri tiles fail.
 // =============================================================
 
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react';
@@ -109,9 +122,67 @@ function getMarkerColor(score: number): { bg: string; border: string } {
 }
 
 const SCHOOL_LOCATION = { lat: 10.7208, lng: 122.9720 };
-
-// ✅ Same Esri tiles as student map
 const TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+const FALLBACK_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+// ─── Leaflet CDN loader ──────────────────────────────────────
+const LEAFLET_CSS_URL = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+const LEAFLET_JS_URL = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+
+let leafletPromise: Promise<any> | null = null;
+
+function loadLeaflet(): Promise<any> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Leaflet needs a browser environment'));
+  }
+  if (leafletPromise) return leafletPromise;
+
+  const loadCss = () => new Promise<void>((resolve) => {
+    let link = document.getElementById('leaflet-css-cdn') as HTMLLinkElement | null;
+    if (link?.sheet) return resolve();
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = LEAFLET_CSS_URL;
+      link.id = 'leaflet-css-cdn';
+      document.head.appendChild(link);
+    }
+    link.addEventListener('load', () => resolve());
+    link.addEventListener('error', () => {
+      console.warn('Leaflet CSS failed to load from CDN');
+      resolve();
+    });
+    setTimeout(resolve, 5000);
+  });
+
+  const loadJs = () => new Promise<any>((resolve, reject) => {
+    const w = window as any;
+    if (w.L && w.L.map) return resolve(w.L);
+
+    let script = document.getElementById('leaflet-js-cdn') as HTMLScriptElement | null;
+    if (!script) {
+      script = document.createElement('script');
+      script.src = LEAFLET_JS_URL;
+      script.id = 'leaflet-js-cdn';
+      script.async = true;
+      document.head.appendChild(script);
+    }
+    script.addEventListener('load', () => {
+      if (w.L) resolve(w.L);
+      else reject(new Error('Leaflet script loaded but window.L is missing'));
+    });
+    script.addEventListener('error', () => reject(new Error('Could not load Leaflet from the CDN')));
+  });
+
+  leafletPromise = Promise.all([loadCss(), loadJs()])
+    .then(([, lib]) => lib)
+    .catch((err) => {
+      leafletPromise = null;
+      throw err;
+    });
+
+  return leafletPromise;
+}
 
 // ─── Component ───────────────────────────────────────────────
 export default function AdminMapDashboard() {
@@ -123,11 +194,11 @@ export default function AdminMapDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // ✅ L in STATE (not ref) — same as student map
   const [L, setL] = useState<any>(null);
-  const [mapLoaded, setMapLoaded] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
+  const [mapError, setMapError] = useState<string | null>(null);
 
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const mapRef = useRef<any>(null);
   const markersRef = useRef<Map<string, any>>(new Map());
 
@@ -217,39 +288,35 @@ export default function AdminMapDashboard() {
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [posts]);
 
-  // ✅ EXACT same pattern as student map — dynamic import both JS + CSS
+  // ✅ STEP 1 — Load Leaflet (CSS + JS) from CDN, once
   useEffect(() => {
-    Promise.all([import('leaflet'), import('leaflet/dist/leaflet.css')])
-      .then(([m]) => {
-        setL(m.default || m);
-        setMapLoaded(true);
-      })
-      .catch(err => console.error('Leaflet load failed:', err));
+    let cancelled = false;
+    loadLeaflet()
+      .then((lib) => { if (!cancelled) setL(lib); })
+      .catch((err) => {
+        console.error('Leaflet load error:', err);
+        if (!cancelled) setMapError(err.message || 'Could not load the map library');
+      });
+    return () => { cancelled = true; };
   }, []);
 
-  // ✅ Map init — depends on [L], same as student map
+  // ✅ STEP 2 — Create the map as soon as BOTH Leaflet and the container exist
   useEffect(() => {
-    const La = L as any;
-    if (!containerRef.current || mapRef.current || !La || typeof window === 'undefined') return;
+    if (!containerEl || !L) return;
 
-    const el = containerRef.current;
-
-    // Clean any leftover Leaflet state
-    if ((el as any)._leaflet_id) {
-      try { (el as any)._leaflet_map?.remove(); } catch (e) {}
-      delete (el as any)._leaflet_id;
-      el.innerHTML = '';
+    if ((containerEl as any)._leaflet_id) {
+      delete (containerEl as any)._leaflet_id;
+      containerEl.innerHTML = '';
     }
 
-    // Fix marker icons
-    delete (La.Icon.Default.prototype as any)._getIconUrl;
-    La.Icon.Default.mergeOptions({
+    delete (L.Icon.Default.prototype as any)._getIconUrl;
+    L.Icon.Default.mergeOptions({
       iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
       iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
       shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
     });
 
-    const map = La.map(el, {
+    const map = L.map(containerEl, {
       center: [SCHOOL_LOCATION.lat, SCHOOL_LOCATION.lng],
       zoom: 12,
       minZoom: 3,
@@ -259,21 +326,44 @@ export default function AdminMapDashboard() {
       preferCanvas: true,
     });
 
-    // ✅ Esri tiles — same as student map
-    La.tileLayer(TILE_URL, {
+    let tileErrors = 0;
+    let usingFallback = false;
+    const esriLayer = L.tileLayer(TILE_URL, {
       attribution: 'Tiles &copy; Esri',
       maxZoom: 19,
       minZoom: 3,
     }).addTo(map);
+    esriLayer.on('tileerror', () => {
+      tileErrors++;
+      if (tileErrors >= 5 && !usingFallback) {
+        usingFallback = true;
+        try { map.removeLayer(esriLayer); } catch (e) {}
+        L.tileLayer(FALLBACK_TILE_URL, {
+          attribution: '&copy; OpenStreetMap contributors',
+          maxZoom: 19,
+          minZoom: 3,
+        }).addTo(map);
+      }
+    });
 
     mapRef.current = map;
 
-    // invalidateSize as a safety net
-    setTimeout(() => {
-      try { map.invalidateSize(); } catch (e) {}
-    }, 200);
+    const fixSize = () => { try { map.invalidateSize(); } catch (e) {} };
+    const t1 = setTimeout(fixSize, 100);
+    const t2 = setTimeout(fixSize, 500);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(fixSize);
+      ro.observe(containerEl);
+    }
+
+    setMapReady(true);
 
     return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      ro?.disconnect();
+      setMapReady(false);
       try {
         markersRef.current.forEach(m => m.remove());
         markersRef.current.clear();
@@ -281,13 +371,12 @@ export default function AdminMapDashboard() {
       } catch (e) {}
       mapRef.current = null;
     };
-  }, [L]);
+  }, [L, containerEl]);
 
   // ─── Draw markers ─────────────────────────────────────────
   useEffect(() => {
-    const La = L as any;
     const map = mapRef.current;
-    if (!map || !La || !mapLoaded || posts.length === 0) return;
+    if (!map || !L || !mapReady || posts.length === 0) return;
 
     const currentIds = new Set(posts.map((p) => p.id));
     markersRef.current.forEach((m, id) => {
@@ -300,14 +389,41 @@ export default function AdminMapDashboard() {
     posts.forEach((post) => {
       if (typeof post.latitude !== 'number' || typeof post.longitude !== 'number') return;
 
-      const { score } = getKNNScore(
-        post,
-        SCHOOL_LOCATION,
-        ['HTML', 'CSS', 'JavaScript'],
-        'BSCS'
-      );
+      // ═══════════════════════════════════════════════════════════
+      // MARKER COLOR = AVERAGE KNN SCORE OF ALL STUDENTS WHO APPLIED
+      // ═══════════════════════════════════════════════════════════
+      // For each post, find every student who applied, look up their
+      // REAL skills + course, compute their individual KNN score,
+      // then average them. The marker color reflects real applicants.
+      //
+      // If nobody applied, fall back to a generic BSCS student so
+      // the post is still visible on the map.
+      // ═══════════════════════════════════════════════════════════
+      const postApps = applications.filter(a => a.post_id === post.id);
+      let score: number;
+      let scoreSource: string;
+
+      if (postApps.length > 0) {
+        // Compute KNN score for EACH student who applied
+        const applicantScores = postApps.map(app => {
+          const studentProfile = profiles.get(app.student_id);
+          const studentSkills = studentProfile?.skills || [];
+          const studentCourse = studentProfile?.course;
+          const result = getKNNScore(post, SCHOOL_LOCATION, studentSkills, studentCourse);
+          return result.score;
+        });
+        // Average all applicants' scores
+        score = Math.round(applicantScores.reduce((sum, s) => sum + s, 0) / applicantScores.length);
+        scoreSource = `${postApps.length} applicant${postApps.length !== 1 ? 's' : ''} avg`;
+      } else {
+        // No applications → generic student so post is still visible
+        const genericResult = getKNNScore(post, SCHOOL_LOCATION, ['HTML', 'CSS', 'JavaScript'], 'BSCS');
+        score = genericResult.score;
+        scoreSource = 'no applicants';
+      }
+
       const colors = getMarkerColor(score);
-      const appCount = applications.filter((a) => a.post_id === post.id).length;
+      const appCount = postApps.length;
       const companyName = post.companies?.company_name || post.company_name || 'Company';
       const initial = (companyName || 'O').charAt(0).toUpperCase();
       const postStatus = (post.status || '').toLowerCase();
@@ -335,64 +451,41 @@ export default function AdminMapDashboard() {
         </div>
         <div style="padding:10px 12px;background:#fafbfc;">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
-            <div style="background:white;padding:6px 8px;border-radius:8px;border:1px solid #e5e7eb;">
-              <div style="font-size:8px;color:#9ca3af;font-weight:700;">SLOTS</div>
-              <div style="font-size:13px;font-weight:800;color:#1f2937;">${post.vacancies ?? 'N/A'}</div>
-            </div>
-            <div style="background:white;padding:6px 8px;border-radius:8px;border:1px solid #e5e7eb;">
-              <div style="font-size:8px;color:#9ca3af;font-weight:700;">KNN SCORE</div>
-              <div style="font-size:13px;font-weight:800;color:${colors.bg};">${score}</div>
-            </div>
+            <div style="background:white;padding:6px 8px;border-radius:8px;border:1px solid #e5e7eb;"><div style="font-size:8px;color:#9ca3af;font-weight:700;">SLOTS</div><div style="font-size:13px;font-weight:800;color:#1f2937;">${post.vacancies ?? 'N/A'}</div></div>
+            <div style="background:white;padding:6px 8px;border-radius:8px;border:1px solid #e5e7eb;"><div style="font-size:8px;color:#9ca3af;font-weight:700;">KNN AVG</div><div style="font-size:13px;font-weight:800;color:${colors.bg};">${score}</div><div style="font-size:7px;color:#94a3b8;margin-top:1px;">${scoreSource}</div></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 8px;background:${colors.bg}15;border-radius:8px;">
             <span style="font-size:9px;color:#475569;font-weight:600;">APPLICATIONS</span>
             <span style="font-size:12px;font-weight:800;color:${colors.border};">${appCount}</span>
           </div>
-          <div style="margin-top:6px;font-size:9px;color:#64748b;">${post.location_name || 'No location name'}</div>
+          <div style="margin-top:6px;font-size:9px;color:#64748b;">${post.location_name || 'No location'}</div>
         </div>
       </div>`;
 
       const existing = markersRef.current.get(post.id);
       if (existing) {
         existing.setLatLng([post.latitude, post.longitude]);
-        existing.setIcon(La.divIcon({
-          html: svgHtml,
-          className: '',
-          iconSize: [size, size + 14],
-          iconAnchor: [size / 2, size + 14],
-          popupAnchor: [0, -(size + 10)],
-        }));
+        existing.setIcon(L.divIcon({ html: svgHtml, className: '', iconSize: [size, size + 14], iconAnchor: [size / 2, size + 14], popupAnchor: [0, -(size + 10)] }));
         existing.setPopupContent(popupHtml);
       } else {
-        const marker = La.marker([post.latitude, post.longitude], {
-          icon: La.divIcon({
-            html: svgHtml,
-            className: '',
-            iconSize: [size, size + 14],
-            iconAnchor: [size / 2, size + 14],
-            popupAnchor: [0, -(size + 10)],
-          }),
+        const marker = L.marker([post.latitude, post.longitude], {
+          icon: L.divIcon({ html: svgHtml, className: '', iconSize: [size, size + 14], iconAnchor: [size / 2, size + 14], popupAnchor: [0, -(size + 10)] }),
           riseOnHover: true,
         }).bindPopup(popupHtml, { maxWidth: 280 }).addTo(map);
         markersRef.current.set(post.id, marker);
       }
     });
-  }, [posts, applications, mapLoaded, L]);
+  }, [posts, applications, mapReady, L]);
 
   // ─── Fly to selected company ──────────────────────────────
   useEffect(() => {
-    const La = L as any;
     const map = mapRef.current;
-    if (!map || !La || !mapLoaded || flyToTrigger === 0) return;
+    if (!map || !L || !mapReady || flyToTrigger === 0) return;
 
     if (selectedCompanyId === 'all') {
-      const pts: [number, number][] = posts
-        .filter(p => typeof p.latitude === 'number')
-        .map(p => [p.latitude, p.longitude]);
+      const pts: [number, number][] = posts.filter(p => typeof p.latitude === 'number').map(p => [p.latitude, p.longitude]);
       if (pts.length >= 2) {
-        try {
-          map.fitBounds(La.latLngBounds(pts), { padding: [60, 60], maxZoom: 15, animate: true, duration: 0.8 });
-        } catch (e) {}
+        try { map.fitBounds(L.latLngBounds(pts), { padding: [60, 60], maxZoom: 15, animate: true, duration: 0.8 }); } catch (e) {}
       } else if (pts.length === 1) {
         map.setView(pts[0], 14, { animate: true });
       }
@@ -401,14 +494,10 @@ export default function AdminMapDashboard() {
       if (companyPost && typeof companyPost.latitude === 'number') {
         map.flyTo([companyPost.latitude, companyPost.longitude], 16, { duration: 1.2 });
         const marker = markersRef.current.get(companyPost.id);
-        if (marker) {
-          setTimeout(() => {
-            try { marker.openPopup(); } catch (e) {}
-          }, 1300);
-        }
+        if (marker) { setTimeout(() => { try { marker.openPopup(); } catch (e) {} }, 1300); }
       }
     }
-  }, [flyToTrigger, selectedCompanyId, mapLoaded, posts, L]);
+  }, [flyToTrigger, selectedCompanyId, mapReady, posts, L]);
 
   const handleCompanyChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     setSelectedCompanyId(e.target.value);
@@ -435,9 +524,7 @@ export default function AdminMapDashboard() {
       <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center">
         <p className="text-sm font-bold text-red-800">Failed to load map data</p>
         <p className="text-xs text-red-600 mt-1">{error}</p>
-        <button onClick={fetchAllData} className="mt-3 px-4 py-2 bg-red-600 text-white text-xs font-bold rounded-lg hover:bg-red-700">
-          Retry
-        </button>
+        <button onClick={fetchAllData} className="mt-3 px-4 py-2 bg-red-600 text-white text-xs font-bold rounded-lg hover:bg-red-700">Retry</button>
       </div>
     );
   }
@@ -460,40 +547,19 @@ export default function AdminMapDashboard() {
               </svg>
               OJT Posts Map &amp; Application Stats
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {posts.length} posts on map · {tierStats.total} applications analyzed
-            </p>
+            <p className="text-xs text-slate-500 mt-0.5">{posts.length} posts on map · {tierStats.total} applications analyzed</p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <select
-              value={selectedCompanyId}
-              onChange={handleCompanyChange}
-              className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none cursor-pointer max-w-[200px]"
-            >
+            <select value={selectedCompanyId} onChange={handleCompanyChange} className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-700 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none cursor-pointer max-w-[200px]">
               <option value="all">All Companies ({posts.length} posts)</option>
-              {companyList.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.postCount})
-                </option>
-              ))}
+              {companyList.map((c) => (<option key={c.id} value={c.id}>{c.name} ({c.postCount})</option>))}
             </select>
-            <button
-              onClick={handleFitAll}
-              className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 border border-blue-200"
-              title="Show all markers"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 1l-5 5m5-5v4m0 0h-4" />
-              </svg>
+            <button onClick={handleFitAll} className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5 border border-blue-200" title="Show all markers">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 1l-5 5m5-5v4m0 0h-4" /></svg>
               Fit All
             </button>
-            <button
-              onClick={fetchAllData}
-              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
+            <button onClick={fetchAllData} className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors flex items-center gap-1.5">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
               Refresh
             </button>
           </div>
@@ -504,64 +570,35 @@ export default function AdminMapDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-white rounded-2xl border-2 border-emerald-100 p-4 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-wider">Green Tier</p>
-              <p className="text-2xl sm:text-3xl font-black text-emerald-600 mt-1">{tierStats.green}</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">{tierPercentages.green}% of applications</p>
-            </div>
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-emerald-100 flex items-center justify-center">
-              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-500" />
-            </div>
+            <div><p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-wider">Green Tier</p><p className="text-2xl sm:text-3xl font-black text-emerald-600 mt-1">{tierStats.green}</p><p className="text-[10px] text-slate-500 mt-0.5">{tierPercentages.green}% of applications</p></div>
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-emerald-100 flex items-center justify-center"><div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-500" /></div>
           </div>
-          <div className="mt-3 h-2 bg-slate-100 rounded-full overflow-hidden">
-            <div className="h-full bg-emerald-500 rounded-full transition-all duration-500" style={{ width: `${tierPercentages.green}%` }} />
-          </div>
+          <div className="mt-3 h-2 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-emerald-500 rounded-full transition-all duration-500" style={{ width: `${tierPercentages.green}%` }} /></div>
           <p className="text-[9px] text-slate-400 mt-1.5">Score &ge; 70 · Top recommendation</p>
         </div>
-
         <div className="bg-white rounded-2xl border-2 border-blue-100 p-4 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-wider">Blue Tier</p>
-              <p className="text-2xl sm:text-3xl font-black text-blue-600 mt-1">{tierStats.blue}</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">{tierPercentages.blue}% of applications</p>
-            </div>
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-blue-100 flex items-center justify-center">
-              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-blue-500" />
-            </div>
+            <div><p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-wider">Blue Tier</p><p className="text-2xl sm:text-3xl font-black text-blue-600 mt-1">{tierStats.blue}</p><p className="text-[10px] text-slate-500 mt-0.5">{tierPercentages.blue}% of applications</p></div>
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-blue-100 flex items-center justify-center"><div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-blue-500" /></div>
           </div>
-          <div className="mt-3 h-2 bg-slate-100 rounded-full overflow-hidden">
-            <div className="h-full bg-blue-500 rounded-full transition-all duration-500" style={{ width: `${tierPercentages.blue}%` }} />
-          </div>
+          <div className="mt-3 h-2 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-blue-500 rounded-full transition-all duration-500" style={{ width: `${tierPercentages.blue}%` }} /></div>
           <p className="text-[9px] text-slate-400 mt-1.5">Score 45-69 · Worth considering</p>
         </div>
-
         <div className="bg-white rounded-2xl border-2 border-slate-100 p-4 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-wider">Gray Tier</p>
-              <p className="text-2xl sm:text-3xl font-black text-slate-500 mt-1">{tierStats.gray}</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">{tierPercentages.gray}% of applications</p>
-            </div>
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-slate-100 flex items-center justify-center">
-              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-slate-400" />
-            </div>
+            <div><p className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase tracking-wider">Gray Tier</p><p className="text-2xl sm:text-3xl font-black text-slate-500 mt-1">{tierStats.gray}</p><p className="text-[10px] text-slate-500 mt-0.5">{tierPercentages.gray}% of applications</p></div>
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-slate-100 flex items-center justify-center"><div className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-slate-400" /></div>
           </div>
-          <div className="mt-3 h-2 bg-slate-100 rounded-full overflow-hidden">
-            <div className="h-full bg-slate-400 rounded-full transition-all duration-500" style={{ width: `${tierPercentages.gray}%` }} />
-          </div>
+          <div className="mt-3 h-2 bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-slate-400 rounded-full transition-all duration-500" style={{ width: `${tierPercentages.gray}%` }} /></div>
           <p className="text-[9px] text-slate-400 mt-1.5">Score &lt; 45 · Weak match</p>
         </div>
       </div>
 
-      {/* Map */}
+      {/* Map — using CDN-loaded Leaflet */}
       <div className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
+            <svg className="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
             <h3 className="font-bold text-sm text-slate-800">Company Posts Location Map</h3>
           </div>
           <div className="flex items-center gap-3 text-[10px] text-slate-500">
@@ -570,15 +607,32 @@ export default function AdminMapDashboard() {
             <span className="flex items-center gap-1"><div className="w-2 h-2 rounded-full bg-slate-400" />Gray (&lt;45)</span>
           </div>
         </div>
-        <div
-          ref={containerRef}
-          style={{ width: '100%', height: '450px', minHeight: '350px', maxHeight: '550px', background: '#f1f5f9' }}
-        />
+
+        <div className="relative">
+          <div
+            ref={setContainerEl}
+            style={{
+              width: '100%',
+              height: '450px',
+              minHeight: '350px',
+              maxHeight: '550px',
+              background: '#f1f5f9',
+              position: 'relative',
+              zIndex: 0,
+            }}
+          />
+          {mapError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-slate-100/90 p-4 text-center">
+              <div>
+                <p className="text-sm font-bold text-red-700">Map failed to load</p>
+                <p className="text-xs text-slate-600 mt-1">{mapError}. Check your internet connection or ad-blocker, then reload the page.</p>
+              </div>
+            </div>
+          )}
+        </div>
+
         <div className="px-4 py-2 border-t border-slate-100 bg-slate-50/50">
-          <p className="text-[10px] text-slate-500 italic">
-            * Markers colored by KNN score from Silay Institute (default student location).
-            Number badge = application count. Use the dropdown above to fly to a specific company.
-          </p>
+          <p className="text-[10px] text-slate-500 italic">* Markers colored by average KNN score of students who applied. Number badge = application count. Use dropdown to fly to a company.</p>
         </div>
       </div>
     </div>
