@@ -7,6 +7,7 @@ import { createClient } from '@/utils/supabase/client';
 import AdminNotificationBell from '@/components/AdminNotificationBell';
 import FloatingChatButton from '@/components/FloatingChatButton';
 import MoaGenerator from '@/components/MoaGenerator';
+import AdminMapDashboard from '@/components/AdminMapDashboard';
 
 
 type Toast = { id: number; message: string; type: 'success' | 'error' | 'info'; };
@@ -327,6 +328,9 @@ export default function AdminDashboard() {
         ))}
       </div>
 
+
+      
+
       {/* Confirm Dialog */}
       {confirmDialog.open && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4" style={{ isolation: 'isolate' }}>
@@ -344,6 +348,8 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
+
+      
 
       {/* Mobile Overlay */}
       {isSidebarOpen && (<div className="fixed inset-0 bg-slate-900/40 z-40 lg:hidden" onClick={() => setIsSidebarOpen(false)} />)}
@@ -447,6 +453,8 @@ export default function AdminDashboard() {
               </div>
             </div>
 
+        
+
             <div onClick={() => handleCardClick('companies')} className={`bg-white rounded-xl sm:rounded-2xl border-2 shadow-sm p-4 sm:p-6 cursor-pointer ${animatedCards ? 'opacity-100' : 'opacity-0'} ${activeView === 'companies' ? 'border-purple-500 bg-purple-50/30' : 'border-slate-100'}`}>
               <div className="flex items-center justify-between">
                 <div>
@@ -466,6 +474,9 @@ export default function AdminDashboard() {
               </div>
             </div>
           </div>
+
+              {/* ADMIN MAP DASHBOARD — Company posts + tier distribution */}
+<AdminMapDashboard/>
 
                     {/* MOA GENERATOR */}
         {activeView === 'companies' && adminAuthId && (<MoaGenerator adminId={adminAuthId} />)}

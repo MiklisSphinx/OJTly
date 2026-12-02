@@ -65,58 +65,218 @@ interface JobWithKNN extends OJTPost {
 type TravelMode = 'walking' | 'motorcycle' | 'car';
 type MapStyle = 'light' | 'satellite';
 
+// ═══════════════════════════════════════════════════════════════════
+// 🔍 ALGORITHM 1: HAVERSINE DISTANCE CALCULATION
+// ═══════════════════════════════════════════════════════════════════
+// PURPOSE:
+//   Calculates the great-circle distance between two GPS coordinates
+//   (the student's live location ↔ the OJT post's location).
+//
+// FORMULA:
+//   a = sin²(Δφ/2) + cos(φ₁) × cos(φ₂) × sin²(Δλ/2)
+//   d = R × 2 × atan2(√a, √(1−a))
+//
+// WHERE:
+//   φ₁, φ₂  = latitudes of the two points (converted to radians)
+//   λ₁, λ₂  = longitudes of the two points (converted to radians)
+//   Δφ      = φ₂ − φ₁  (latitude difference)
+//   Δλ      = λ₂ − λ₁  (longitude difference)
+//   R       = 6371 km  (Earth's mean radius)
+//
+// RETURNS: distance in kilometers (number, e.g. 12.4567)
+//
+// SEARCH TAGS: #haversine #distance #gps #algorithm-1
+// ═══════════════════════════════════════════════════════════════════
 function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+  const R = 6371;                                                          // Earth radius in km
+  const dLat = (lat2 - lat1) * Math.PI / 180;                              // Δφ in radians
+  const dLon = (lon2 - lon1) * Math.PI / 180;                              // Δλ in radians
+  // a = sin²(Δφ/2) + cos(φ₁) × cos(φ₂) × sin²(Δλ/2)
+  const a = Math.sin(dLat / 2) ** 2
+          + Math.cos(lat1 * Math.PI / 180)
+          * Math.cos(lat2 * Math.PI / 180)
+          * Math.sin(dLon / 2) ** 2;
+  // d = R × 2 × atan2(√a, √(1−a))
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// 🔍 ALGORITHM 2: SKILLS ARRAY PARSER
+// ═══════════════════════════════════════════════════════════════════
+// PURPOSE:
+//   Normalizes the "skills" field from the database into a clean
+//   string array. Supabase/PostgreSQL can return skills in 4 forms:
+//     1. JS array:        ["HTML", "CSS", "JS"]
+//     2. JSON string:     '["HTML","CSS","JS"]'
+//     3. PostgreSQL text: {HTML,CSS,JS}
+//     4. Plain CSV:       "HTML, CSS, JS"
+//   This function detects which form the data is in and returns
+//   a clean string[] with no empty values.
+//
+// RETURNS: string[] of trimmed, non-empty skill names
+//
+// SEARCH TAGS: #skills #parse #normalize #algorithm-2
+// ═══════════════════════════════════════════════════════════════════
 function parseSkillsArray(skillsData: unknown): string[] {
+  // Case 1: already a JS array
   if (Array.isArray(skillsData)) return skillsData.filter((s): s is string => typeof s === 'string' && s.trim() !== '');
+
   if (typeof skillsData === 'string' && skillsData.trim()) {
     const t = skillsData.trim();
+    // Case 3: PostgreSQL text format {HTML,CSS,JS}
     if (t.startsWith('{') && t.endsWith('}')) return t.slice(1, -1).split(',').map(s => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+    // Case 2: JSON string '["HTML","CSS"]'
     if (t.startsWith('[')) { try { const p = JSON.parse(t); if (Array.isArray(p)) return p.filter((s): s is string => typeof s === 'string' && s.trim() !== ''); } catch { /* */ } }
+    // Case 4: plain CSV "HTML, CSS, JS"
     return t.split(',').map(s => s.trim()).filter(Boolean);
   }
   return [];
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// 🔍 ALGORITHM 3: SKILL MATCH PERCENTAGE
+// ═══════════════════════════════════════════════════════════════════
+// PURPOSE:
+//   Compares the post's required skills against the student's skills
+//   and computes what percentage of required skills the student has.
+//
+// FORMULA:
+//   skillMatch% = (matchedSkills / totalRequiredSkills) × 100
+//
+// MATCH RULE:
+//   Case-insensitive + trimmed exact match
+//   "JavaScript" matches "javascript" but NOT "Java"
+//
+// RETURNS: { matchPercentage, intersectingCount, totalRequired, matchedSkills }
+//
+// SEARCH TAGS: #skill-match #percentage #algorithm-3
+// ═══════════════════════════════════════════════════════════════════
 function calculateSkillMatch(postSkillsRaw: unknown, studentSkills: string[]): {
   matchPercentage: number; intersectingCount: number; totalRequired: number; matchedSkills: string[]
 } {
-  const postSkills = parseSkillsArray(postSkillsRaw);
+  const postSkills = parseSkillsArray(postSkillsRaw);                     // ← uses Algorithm 2
+  // Edge case: post has no required skills → 0% match (no contribution)
   if (postSkills.length === 0) return { matchPercentage: 0, intersectingCount: 0, totalRequired: 0, matchedSkills: [] };
+  // Edge case: student has no skills loaded → 0% match
   if (!studentSkills || studentSkills.length === 0) return { matchPercentage: 0, intersectingCount: 0, totalRequired: postSkills.length, matchedSkills: [] };
-  const matched = postSkills.filter(ps => studentSkills.some(s => s.toLowerCase().trim() === ps.toLowerCase().trim()));
-  return { matchPercentage: Math.round((matched.length / postSkills.length) * 100), intersectingCount: matched.length, totalRequired: postSkills.length, matchedSkills: matched };
+
+  // Count matched skills (case-insensitive exact match)
+  const matched = postSkills.filter(ps =>
+    studentSkills.some(s => s.toLowerCase().trim() === ps.toLowerCase().trim())
+  );
+
+  // skillMatch% = (matched / required) × 100, rounded
+  return {
+    matchPercentage: Math.round((matched.length / postSkills.length) * 100),
+    intersectingCount: matched.length,
+    totalRequired: postSkills.length,
+    matchedSkills: matched
+  };
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// 🎯 ALGORITHM 4: KNN SCORE CALCULATION (THE MAIN ALGORITHM)
+// ═══════════════════════════════════════════════════════════════════
+// PURPOSE:
+//   The heart of OJTly's recommendation engine. Takes a single OJT
+//   post + the student's location/skills/course and produces the
+//   final KNN score (0 to 110) used for ranking + marker color.
+//
+// FORMULA:
+//   KNN Score = max(0, 50 − distance_km)            ← distance points (0-50)
+//             + skillMatch% × 0.5                    ← skill points (0-50)
+//             + (courseMatch ? 10 : 0)               ← course points (0 or 10)
+//
+// COMPONENTS:
+//   1. DISTANCE POINTS (max 50):
+//      - Closer posts earn more points.
+//      - "max(0, …)" clamps to zero past 50 km so far posts
+//        never drag the score below zero.
+//   2. SKILL POINTS (max 50):
+//      - 100% skill match = 50 points (same weight as sitting on top of the post).
+//      - Uses Algorithm 3 for the percentage.
+//   3. COURSE POINTS (binary 10):
+//      - +10 if student's course matches the post's preferred course_category.
+//      - Match logic: case-insensitive substring match in either direction.
+//
+// ALSO COMPUTES: travel time estimates (walking 5 km/h, motorcycle 30 km/h, car 25 km/h)
+//
+// RETURNS: { score, distance, skillMatch, travelTime, courseMatch }
+//
+// SEARCH TAGS: #knn #score #main-algorithm #recommendation #algorithm-4
+// ═══════════════════════════════════════════════════════════════════
 function getKNNScore(post: OJTPost, loc: { lat: number; lng: number }, studentSkills: string[], studentCourse?: string): NonNullable<JobWithKNN['knn']> & { courseMatch: boolean } {
+  // ── Step 1: Distance (Algorithm 1) ──
   const dist = haversineDistance(loc.lat, loc.lng, post.latitude, post.longitude);
+
+  // ── Step 2: Skill match (Algorithm 3) ──
   const skillResult = calculateSkillMatch(post.skills || post.required_skills, studentSkills);
+
+  // ── Step 3: Course match (binary, substring match either direction) ──
   let courseMatch = false;
   if (studentCourse && post.course_category) {
     const n1 = studentCourse.toLowerCase().trim(), n2 = post.course_category.toLowerCase().trim();
     courseMatch = n1 === n2 || n1.includes(n2) || n2.includes(n1);
   }
+
+  // ── Step 4: Final score = distance + skill + course ──
   return {
-    score: Math.round(Math.max(0, 50 - dist) + skillResult.matchPercentage * 0.5 + (courseMatch ? 10 : 0)),
-    distance: Math.round(dist * 10) / 10,
+    score: Math.round(
+      Math.max(0, 50 - dist)                    // ← distance points (0-50), clamped
+      + skillResult.matchPercentage * 0.5       // ← skill points (0-50)
+      + (courseMatch ? 10 : 0)                  // ← course points (0 or 10)
+    ),
+    distance: Math.round(dist * 10) / 10,       // rounded to 1 decimal
     skillMatch: skillResult.matchPercentage,
-    travelTime: { walking: Math.round((dist / 5) * 60), motorcycle: Math.round((dist / 30) * 60), car: Math.round((dist / 25) * 60) },
+    travelTime: {
+      walking:    Math.round((dist / 5)  * 60), // 5 km/h walking
+      motorcycle: Math.round((dist / 30) * 60), // 30 km/h motorcycle
+      car:        Math.round((dist / 25) * 60), // 25 km/h car (city traffic)
+    },
     courseMatch
   };
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// 🎨 ALGORITHM 5: MARKER COLOR MATCH (GREEN / BLUE / GRAY)
+// ═══════════════════════════════════════════════════════════════════
+// PURPOSE:
+//   Maps the final KNN score (from Algorithm 4) to one of three
+//   marker colors shown on the Leaflet map.
+//
+// TIERS:
+//   score ≥ 70  → GREEN  (#10b981)  "Top recommendation"
+//   score ≥ 45  → BLUE   (#3b82f6)  "Worth considering"
+//   score < 45  → GRAY   (#94a3b8)  "Weak match"
+//
+// RETURNS: { bg, border, shadow }  — three hex/rgba color strings
+//
+// SEARCH TAGS: #color #marker #tier #algorithm-5
+// ═══════════════════════════════════════════════════════════════════
 function getMarkerColor(score: number): { bg: string; border: string; shadow: string } {
-  if (score >= 70) return { bg: '#10b981', border: '#059669', shadow: 'rgba(16,185,129,0.4)' };
-  if (score >= 45) return { bg: '#3b82f6', border: '#2563eb', shadow: 'rgba(59,130,246,0.4)' };
-  return { bg: '#94a3b8', border: '#64748b', shadow: 'rgba(148,163,184,0.4)' };
+  if (score >= 70) return { bg: '#10b981', border: '#059669', shadow: 'rgba(16,185,129,0.4)' };  // GREEN tier
+  if (score >= 45) return { bg: '#3b82f6', border: '#2563eb', shadow: 'rgba(59,130,246,0.4)' };  // BLUE tier
+  return { bg: '#94a3b8', border: '#64748b', shadow: 'rgba(148,163,184,0.4)' };                  // GRAY tier
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// 📏 ALGORITHM 6: MARKER SIZE SCALING
+// ═══════════════════════════════════════════════════════════════════
+// PURPOSE:
+//   Bigger markers draw the eye to better matches. Size scales with
+//   the KNN score tier (from Algorithm 5), with a special "selected"
+//   override so the post the user tapped is always the largest.
+//
+// SIZES (in pixels):
+//   selected        → 44   (always largest when user taps a post)
+//   score ≥ 70      → 36   (green tier — biggest default)
+//   score ≥ 45      → 28   (blue tier — medium)
+//   score < 45      → 24   (gray tier — smallest)
+//
+// RETURNS: marker diameter in pixels (number)
+//
+// SEARCH TAGS: #size #marker #scale #algorithm-6
+// ═══════════════════════════════════════════════════════════════════
 function getMarkerSize(score: number, isSelected: boolean): number {
   if (isSelected) return 44;
   if (score >= 70) return 36;
@@ -267,11 +427,43 @@ function MapComponent({
   const animationFrameRef = useRef<number | null>(null);
   const prevFitRef = useRef<number>(0);
 
+  // ═══════════════════════════════════════════════════════════════════
+  // 🎯 ALGORITHM 7: KNN BATCH SCORING + RANKING (postsWithKNN)
+  // ═══════════════════════════════════════════════════════════════════
+  // PURPOSE:
+  //   Runs Algorithm 4 (getKNNScore) on EVERY post in the viewport,
+  //   attaches the score/distance/skillMatch to each post object,
+  //   then SORTS them so the best matches appear first in the list
+  //   and on the map.
+  //
+  // SORT PRIORITY (three-level tiebreaker):
+  //   1. Highest skillMatch% first        (more relevant skills wins)
+  //   2. Then highest KNN score           (closer + better overall)
+  //   3. Then shortest distance           (closer wins as final tiebreak)
+  //
+  // MEMOIZED: only recomputes when posts / student location / skills / course change.
+  //
+  // SEARCH TAGS: #knn-batch #ranking #sort #postsWithKNN #algorithm-7
+  // ═══════════════════════════════════════════════════════════════════
   const postsWithKNN = useMemo((): JobWithKNN[] => {
-    return posts.map(p => {
-      const r = getKNNScore(p, studentLocation, studentSkills, studentCourse);
-      return { ...p, knn: { score: r.score, distance: r.distance, skillMatch: r.skillMatch, travelTime: r.travelTime }, _courseMatch: r.courseMatch };
-    }).sort((a, b) => b.knn.skillMatch !== a.knn.skillMatch ? b.knn.skillMatch - a.knn.skillMatch : b.knn.score !== a.knn.score ? b.knn.score - a.knn.score : a.knn.distance - b.knn.distance);
+    return posts
+      // Step 1: attach KNN score to every post
+      .map(p => {
+        const r = getKNNScore(p, studentLocation, studentSkills, studentCourse);  // ← Algorithm 4
+        return {
+          ...p,
+          knn: { score: r.score, distance: r.distance, skillMatch: r.skillMatch, travelTime: r.travelTime },
+          _courseMatch: r.courseMatch
+        };
+      })
+      // Step 2: sort by skill match → score → distance
+      .sort((a, b) =>
+        b.knn.skillMatch !== a.knn.skillMatch
+          ? b.knn.skillMatch - a.knn.skillMatch      // 1st: higher skill match wins
+          : b.knn.score !== a.knn.score
+            ? b.knn.score - a.knn.score              // 2nd: higher total score wins
+            : a.knn.distance - b.knn.distance        // 3rd: closer distance wins
+      );
   }, [posts, studentLocation, studentSkills, studentCourse]);
 
   const generatePopup = useCallback((post: JobWithKNN): string => {
@@ -381,9 +573,9 @@ function MapComponent({
     const newPos = studentLocation;
     if (!studentMarkerRef.current) {
     studentMarkerRef.current = La.marker([newPos.lat, newPos.lng], {
-  icon: La.divIcon({ 
-    html: createStudentMarkerSVG(isTracking), 
-    className: 'student-marker-animated', 
+  icon: La.divIcon({
+    html: createStudentMarkerSVG(isTracking),
+    className: 'student-marker-animated',
     iconSize: [40, 40],        // ← matches SVG viewBox
     iconAnchor: [20, 20],      // ← center of circle (not bottom)
     popupAnchor: [0, -25]      // ← popup appears above circle
@@ -459,7 +651,7 @@ function MapComponent({
   return (
     <div className="w-full h-full relative">
       <div ref={containerRef} className="w-full h-full" />
-          <button type="button" onClick={() => { if (onToggleTracking) { onToggleTracking(); onRecenter(); } else { onRecenter(); } }} className={`absolute bottom-20 right-3 z-[4000] w-12 h-12 rounded-full shadow-lg transition-all flex items-center justify-center hover:scale-110 active:scale-95 ${isTracking ? 'bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/40 ring-4 ring-emerald-500/20' : 'bg-white hover:bg-blue-50 shadow-black/20 border border-slate-100'}`} title={isTracking ? 'Stop tracking' : 'Start live tracking'}>
+      <button type="button" onClick={() => { if (onToggleTracking) { onToggleTracking(); onRecenter(); } else { onRecenter(); } }} className={`absolute bottom-20 right-3 z-[4000] w-12 h-12 rounded-full shadow-lg transition-all flex items-center justify-center hover:scale-110 active:scale-95 ${isTracking ? 'bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/40 ring-4 ring-emerald-500/20' : 'bg-white hover:bg-blue-50 shadow-black/20 border border-slate-100'}`} title={isTracking ? 'Stop tracking' : 'Start live tracking'}>
         {isTracking && <div className="absolute inset-0 rounded-full bg-emerald-400 animate-ping opacity-30" />}
         <svg className={`w-5 h-5 ${isTracking ? 'text-white' : 'text-blue-600'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}><path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
       </button>
@@ -790,7 +982,7 @@ export default function MapPage() {
       },
       (error) => {
         setIsLocating(false);
-        const msgs: Record<number, string> = { 1: 'Permission denied. Click the 🔒 lock icon → Site settings → Allow Location, then refresh.', 2: 'Location unavailable.', 3: 'Location request timed out. Try again.' };
+        const msgs: Record<number, string> = { 1: 'Permission denied. Click the lock icon -> Site settings -> Allow Location, then refresh.', 2: 'Location unavailable.', 3: 'Location request timed out. Try again.' };
         setToast({ message: msgs[error.code] || error.message || 'Failed to get location.', type: 'error' });
       },
       { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
@@ -867,7 +1059,7 @@ export default function MapPage() {
       const { data: existingNotif } = await supabase.from('notifications').select('id').eq('user_id', companyUserId).eq('link_url', linkUrl).eq('message', message).maybeSingle();
       if (existingNotif) return;
       await supabase.from('notifications').insert({ user_id: companyUserId, title, message, is_read: false, type: 'application_update', link_url: linkUrl, created_at: new Date().toISOString(), deleted_at: null });
-    } catch (err) { console.error('🔔 [Map] notifyCompanyOfNewApplicant crashed (non-fatal):', err); }
+    } catch (err) { console.error('[Map] notifyCompanyOfNewApplicant crashed (non-fatal):', err); }
   }, [supabase, profile]);
 
   const toggleSavePost = async (postId: string) => {
@@ -899,7 +1091,7 @@ export default function MapPage() {
       if (insertError) { if (insertError.code === '23505') { setAppStatus('pending'); setApplicationStatuses(prev => new Map(prev).set(selectedPostId, 'pending')); setToast({ message: 'Already applied', type: 'warning' }); return; } throw new Error(insertError.message || 'Failed'); }
       setAppStatus('pending'); setApplicationStatuses(prev => new Map(prev).set(selectedPostId, 'pending'));
       notifyCompanyOfNewApplicant({ postId: selectedPostId, studentId: liveUser.id });
-      setToast({ message: '🎉 Application submitted!', type: 'success' });
+      setToast({ message: 'Application submitted!', type: 'success' });
       setTimeout(() => closeCard(), 1500);
     } catch (err) { setToast({ message: err instanceof Error ? err.message : 'Network error', type: 'error' }); } finally { setApplyingPostId(null); setIsApplying(false); }
   }, [selectedPostId, selectedPost, userId, supabase, hasActiveOJT, activeOJTPostId, activeOJTCompany, notifyCompanyOfNewApplicant]);
@@ -912,7 +1104,7 @@ export default function MapPage() {
 
   const changeMode = (m: TravelMode) => { setTravelMode(m); if (selectedPostId) setShowRoute(true); };
   const toggleMapStyle = () => setMapStyle(p => p === 'light' ? 'satellite' : 'light');
-  const modes = [{ v: 'walking' as TravelMode, i: '𖠘', l: 'Walk' }, { v: 'motorcycle' as TravelMode, i: '🏍', l: 'Motor' }, { v: 'car' as TravelMode, i: '⛐', l: 'Car' }];
+  const modes = [{ v: 'walking' as TravelMode, i: 'Walk', l: 'Walk' }, { v: 'motorcycle' as TravelMode, i: 'Moto', l: 'Motor' }, { v: 'car' as TravelMode, i: 'Car', l: 'Car' }];
 
   const isFullyLoaded = !isAuthLoading && !postsLoading;
   if (!isFullyLoaded) return <SkeletonDashboard />;
@@ -943,7 +1135,7 @@ export default function MapPage() {
             <span className="text-[11px] md:text-xs font-bold text-emerald-600">{filteredPosts.length}</span>
             <span className="hidden md:inline text-[10px] font-semibold text-slate-400">posts</span>
           </div>
-          <button type="button" onClick={toggleMapStyle} title={mapStyle === 'light' ? 'Satellite' : 'Map'} className={`flex w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-lg sm:rounded-xl items-center justify-center text-xs sm:text-sm transition-all border shadow-sm shrink-0 ${mapStyle === 'satellite' ? 'bg-indigo-500 text-white border-white-600 shadow-md' : 'bg-white/95 backdrop-blur-md border-slate-200 hover:border-indigo-300'}`}>{mapStyle === 'light' ? '🛰️' : '🌐'}</button>
+          <button type="button" onClick={toggleMapStyle} title={mapStyle === 'light' ? 'Satellite' : 'Map'} className={`flex w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-lg sm:rounded-xl items-center justify-center text-xs sm:text-sm transition-all border shadow-sm shrink-0 ${mapStyle === 'satellite' ? 'bg-indigo-500 text-white border-white-600 shadow-md' : 'bg-white/95 backdrop-blur-md border-slate-200 hover:border-indigo-300'}`}>{mapStyle === 'light' ? 'SAT' : 'MAP'}</button>
           <Link href="/student_main" className="hidden sm:flex w-10 h-10 bg-white/95 backdrop-blur-md rounded-xl shadow-sm items-center justify-center hover:bg-white transition-all border border-white/60 shrink-0"><svg className="w-4 h-4 text-slate-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" /></svg></Link>
           <div className="flex items-center gap-1 sm:gap-1.5">
             <div className="relative bg-white rounded-full shadow-md border border-white/80"><NotificationBell /></div>
@@ -971,7 +1163,7 @@ export default function MapPage() {
             </div>
           </div>
           <div className="h-[1px] bg-slate-200/60 mx-4 md:mx-5" />
-                 <div className="pt-2 md:pt-4 pb-1">
+          <div className="pt-2 md:pt-4 pb-1">
             <div className="flex items-center gap-2 px-4 pb-2 md:px-5">
               <svg className="w-4 h-4 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" strokeWidth={2} /><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" strokeWidth={2} strokeLinejoin="round" /></svg>
               <span className="text-xs font-bold uppercase tracking-wide text-slate-400">Track Tracker</span>
@@ -998,9 +1190,9 @@ export default function MapPage() {
                       <div className="flex-1 min-w-0">
                         <h4 className="font-semibold text-sm text-slate-800 truncate group-hover:text-blue-600">{post.location_name || post.title || post.company_name || post.companies?.company_name || 'Untitled'}</h4>
                         <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white" style={{ backgroundColor: c.bg }}> {userId ? k.skillMatch + '%' : '—'}</span>
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white" style={{ backgroundColor: c.bg }}>{userId ? k.skillMatch + '%' : '—'}</span>
                           <span className="text-[10px] text-slate-400">{userId ? k.distance + ' km' : ''}</span>
-                          {k.courseMatch && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700"></span>}
+                          {k.courseMatch && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700">Course Match</span>}
                         </div>
                       </div>
                     </button>
@@ -1023,7 +1215,7 @@ export default function MapPage() {
         </div>
       </div>
 
-      {/* DETAIL PANEL — X button removed */}
+      {/* DETAIL PANEL */}
       <div className={`absolute top-0 right-0 bottom-0 w-full md:max-w-[440px] lg:max-w-[480px] z-50 transform transition-transform duration-500 ease-out ${isCardOpen && showFullPanel ? 'translate-x-0 flex' : 'translate-x-full pointer-events-none hidden md:flex'}`}>
         {selectedPost ? (
           <div className="h-full bg-white md:rounded-l-3xl shadow-2xl shadow-black/20 overflow-hidden flex flex-col md:mx-3 md:my-4 md:mr-4">
@@ -1071,10 +1263,10 @@ export default function MapPage() {
                   <div className="bg-white rounded-xl p-2.5 border border-slate-200"><p className="text-[9px] font-bold text-slate-400 uppercase mb-0.5">Status</p><p className="text-xs font-semibold flex items-center gap-1.5">{(() => { const n = appStatus?.toLowerCase(); if (n === 'accepted' || n === 'approved') return <><span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" /><span className="text-emerald-700">Current OJT</span></>; if (n === 'pending') return <><span className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-pulse" /><span className="text-amber-600">Pending</span></>; if (n === 'rejected') return <><span className="w-1.5 h-1.5 bg-red-500 rounded-full" /><span className="text-red-600">Rejected</span></>; if (n === 'completed') return <><span className="w-1.5 h-1.5 bg-blue-500 rounded-full" /><span className="text-blue-700">Completed</span></>; return <><span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" /><span className="text-emerald-600">Accepting</span></>; })()}</p></div>
                 </div>
                 <div className="flex gap-1.5 flex-wrap">
-                  {selectedPost.vacancies != null && <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${Number(selectedPost.vacancies) <= 0 ? 'bg-red-50 text-red-600 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}> {Number(selectedPost.vacancies) <= 0 ? 'No Slots' : `${selectedPost.vacancies} slots`}</span>}
-                  {selectedPost.duration_hours && <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-lg text-[10px] font-bold border-blue-200">⏱ {selectedPost.duration_hours} hrs</span>}
+                  {selectedPost.vacancies != null && <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${Number(selectedPost.vacancies) <= 0 ? 'bg-red-50 text-red-600 border-red-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>{Number(selectedPost.vacancies) <= 0 ? 'No Slots' : `${selectedPost.vacancies} slots`}</span>}
+                  {selectedPost.duration_hours && <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-lg text-[10px] font-bold border-blue-200">{selectedPost.duration_hours} hrs</span>}
                   {selectedPost.allowance_type && (<span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${selectedPost.allowance_type === 'Paid' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>{selectedPost.allowance_type}</span>)}
-                  {selectedPost.course_category && <span className="px-2.5 py-1 bg-purple-50 text-purple-700 rounded-lg text-[10px] font-bold border border-purple-200"> {selectedPost.course_category}</span>}
+                  {selectedPost.course_category && <span className="px-2.5 py-1 bg-purple-50 text-purple-700 rounded-lg text-[10px] font-bold border border-purple-200">{selectedPost.course_category}</span>}
                 </div>
               </div>
             )}
@@ -1082,7 +1274,7 @@ export default function MapPage() {
             <div className="flex-1 overflow-y-auto overscroll-contain px-4 md:px-6 py-4 space-y-4 scrollbar-thin">
               <div className="p-4 rounded-2xl border-2 relative overflow-hidden" style={{ borderColor: ROUTE_STYLES[travelMode].color, backgroundColor: `${ROUTE_STYLES[travelMode].color}08` }}>
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">⏲ Route{isTracking && <span className="text-[10px] font-normal text-emerald-600 animate-pulse">● Live</span>}</h3>
+                  <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">Route{isTracking && <span className="text-[10px] font-normal text-emerald-600 animate-pulse">Live</span>}</h3>
                   <div className="flex bg-white rounded-xl p-0.5 gap-0.5 shadow-sm border border-slate-100">
                     {modes.map(m => (<button key={m.v} type="button" onClick={() => changeMode(m.v)} className={`px-2 py-1.5 rounded-lg text-[10px] font-bold transition-all ${travelMode === m.v ? 'text-white shadow-md scale-105' : 'text-slate-500 hover:bg-slate-50'}`} style={travelMode === m.v ? { backgroundColor: ROUTE_STYLES[m.v].color } : {}}>{m.i} {m.l}</button>))}
                   </div>
@@ -1090,10 +1282,10 @@ export default function MapPage() {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="bg-white rounded-xl p-3 text-center shadow-sm border border-slate-100"><p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider mb-1">Distance</p><p className="text-xl font-black text-slate-900 tabular-nums">{userId ? (selectedPost._distance || 0) : '—'}<span className="text-xs font-normal text-slate-400 ml-1">km</span></p></div>
                   <div className="bg-white rounded-xl p-3 text-center shadow-sm border-l-4" style={{ borderColor: ROUTE_STYLES[travelMode].color }}><p className="text-[9px] font-bold uppercase tracking-wider mb-1" style={{ color: ROUTE_STYLES[travelMode].color }}>Time</p><p className="text-xl font-black tabular-nums" style={{ color: ROUTE_STYLES[travelMode].color }}>{userId ? (selectedPost._travelMins || 0) : '—'}<span className="text-xs font-normal opacity-60 ml-1">min</span></p></div>
-                                          <div className="mt-2 flex items-center justify-center gap-2 text-[10px] text-slate-400 font-mono">
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
-                  <span>Lat: {selectedPost.latitude.toFixed(4)}, Lng: {selectedPost.longitude.toFixed(4)}</span>
-                </div>
+                  <div className="mt-2 flex items-center justify-center gap-2 text-[10px] text-slate-400 font-mono">
+                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}><path d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+                    <span>Lat: {selectedPost.latitude.toFixed(4)}, Lng: {selectedPost.longitude.toFixed(4)}</span>
+                  </div>
                 </div>
               </div>
               <div className="bg-gradient-to-br from-slate-50 to-white rounded-2xl p-4 border border-slate-200">
@@ -1130,7 +1322,7 @@ export default function MapPage() {
         ) : (
           <div className="h-full hidden md:flex items-center justify-center p-8 text-center bg-white/98 backdrop-blur-xl">
             <div className="max-w-xs mx-auto">
-              <div className="w-20 h-20 bg-gradient-to-br from-blue-100 via-indigo-50 to-purple-100 rounded-3xl flex items-center justify-center mx-auto mb-6 text-5xl shadow-inner">🗺️</div>
+              <div className="w-20 h-20 bg-gradient-to-br from-blue-100 via-indigo-50 to-purple-100 rounded-3xl flex items-center justify-center mx-auto mb-6 text-5xl shadow-inner">Map</div>
               <h3 className="text-2xl font-bold text-slate-800 mb-3">Live OJT Board</h3>
               <p className="text-slate-500 text-sm leading-relaxed mb-6">Tap any marker to view details and apply.</p>
             </div>
@@ -1159,18 +1351,18 @@ export default function MapPage() {
         .overscroll-contain { overscroll-behavior: contain; }
       `}</style>
 
-   {userId && (
-  <DraggableChatButton
-    onClick={() => setShowChat(true)}
-    unreadCount={chatUnread}
-    disabled={!(hasActiveOJT && activeOJTCompany && companyUserId)}
-    title={`Message ${activeOJTCompany}${chatUnread > 0 ? ` · ${chatUnread} unread` : ''}`}
-    reason={!hasActiveOJT ? 'Not accepted yet' : !companyUserId ? 'Loading...' : 'Unavailable'}
-    storageKey="map-chat-pos"
-  />
-)}
+      {userId && (
+        <DraggableChatButton
+          onClick={() => setShowChat(true)}
+          unreadCount={chatUnread}
+          disabled={!(hasActiveOJT && activeOJTCompany && companyUserId)}
+          title={`Message ${activeOJTCompany}${chatUnread > 0 ? ` - ${chatUnread} unread` : ''}`}
+          reason={!hasActiveOJT ? 'Not accepted yet' : !companyUserId ? 'Loading...' : 'Unavailable'}
+          storageKey="map-chat-pos"
+        />
+      )}
 
-        {showChat && userId && companyUserId && (<ChatPanel myUserId={userId} otherUserId={companyUserId} myName={profile?.full_name || 'Student'} otherName={activeOJTCompany} onClose={() => setShowChat(false)} />)}
+      {showChat && userId && companyUserId && (<ChatPanel myUserId={userId} otherUserId={companyUserId} myName={profile?.full_name || 'Student'} otherName={activeOJTCompany} onClose={() => setShowChat(false)} />)}
 
       <WelcomeGuide variant="map" />
     </div>

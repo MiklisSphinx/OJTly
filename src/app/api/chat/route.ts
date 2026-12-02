@@ -618,6 +618,8 @@ export async function POST(req: Request) {
       message?.reasoning ||
       "";
 
+
+    //API Reply
     const reply = (rawReply && rawReply.trim().length > 0)
       ? rawReply
       : "I couldn't generate a response. Please try rephrasing your question.";
@@ -626,6 +628,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ text: reply });
   } catch (error) {
     console.error("Chat API error:", error);
+    
 
     let errorMessage = "Something went wrong. Please try again.";
     let statusCode = 500;
